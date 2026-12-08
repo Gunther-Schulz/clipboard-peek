@@ -11,7 +11,7 @@ license=('GPL-2.0-or-later')
 depends=('gnome-shell>=1:51' 'gnome-shell<1:52')
 checkdepends=('gjs')
 source=("https://github.com/Gunther-Schulz/clipboard-peek/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('PENDING')
+sha256sums=('031f13655b0b04359c6db371112b4cd8ad8ba4e32f75f59d81faf454463339fe')
 
 check() {
   cd "$srcdir/clipboard-peek-${pkgver}"

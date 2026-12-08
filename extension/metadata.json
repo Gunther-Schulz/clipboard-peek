@@ -1,0 +1,8 @@
+{
+    "uuid": "clipboard-peek@gunther-schulz.github.io",
+    "name": "Clipboard Peek",
+    "description": "Shows what is in the clipboard right now (text, image thumbnail or copied files) behind a top-bar icon. No history: nothing is stored, and the clipboard is only read while the menu is open.",
+    "shell-version": ["51"],
+    "url": "https://github.com/Gunther-Schulz/clipboard-peek",
+    "version-name": "0.1.0"
+}

@@ -1,0 +1,23 @@
+.clipboard-peek-box {
+    spacing: 8px;
+    min-width: 240px;
+    max-width: 420px;
+}
+
+.clipboard-peek-header {
+    font-weight: bold;
+}
+
+.clipboard-peek-error {
+    color: #e66100;
+}
+
+.clipboard-peek-body {
+    font-family: monospace;
+    font-size: 90%;
+}
+
+.clipboard-peek-more {
+    font-size: 85%;
+    font-style: italic;
+}

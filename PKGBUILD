@@ -1,7 +1,7 @@
 # Maintainer: Gunther Schulz <https://github.com/Gunther-Schulz>
 pkgname=gnome-shell-extension-clipboard-peek
 _uuid=clipboard-peek@gunther-schulz.github.io
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="GNOME Shell extension: see what is in the clipboard right now (text, image, files) behind a top-bar icon, clear it, bring back the last entries"
 arch=('any')
@@ -12,7 +12,7 @@ depends=('gnome-shell>=1:51' 'gnome-shell<1:52')
 makedepends=('glib2')
 checkdepends=('gjs')
 source=("https://github.com/Gunther-Schulz/clipboard-peek/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('661844da472ae5bef65942a735b108db438b32826250287f65205490a5d03ad9')
+sha256sums=('6f8bdbd7a3589092a6fa2621f3877616121611acf65a5d426e53d683bb33ef02')
 
 check() {
   cd "$srcdir/clipboard-peek-${pkgver}"

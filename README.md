@@ -8,12 +8,33 @@ a top-bar icon. Click the icon and see:
 - **Copied files**: the paths (first 12), and whether they were cut or copied
 - anything else: its MIME type
 
-## Not a clipboard manager
+GNOME has two clipboards, and both are always covered: what you **copied**
+(Ctrl+V) and the text you last **selected** with the mouse (middle click).
 
-- **No history.** Nothing is stored, in memory or on disk.
-- The clipboard is read **only while the menu is open**: once when it opens,
-  and again if the clipboard changes while it is open. Closing the menu drops
-  everything that was read.
+In the same menu:
+
+- **Clear everything now** empties both clipboards and the earlier entries.
+- **Clear by itself**: off, or 5, 15, 30 or 60 minutes after the last change,
+  counted for each clipboard and each earlier entry on its own. Time asleep or
+  with the screen locked counts; what is overdue goes right after unlocking.
+- **Keep earlier entries**: off, or the last 5, 10 or 20 of each clipboard. A
+  click on one puts it back into the clipboard it came from.
+- **Quit** switches the extension off. Switch it on again in the Extensions app.
+
+Both settings are off until you choose.
+
+## What is kept, and what is not
+
+- **Nothing is ever written to disk** except your two settings.
+- With earlier entries off, the clipboard is read **only while the menu is
+  open**, and closing the menu drops everything that was read.
+- With earlier entries on, each new content is read once and held in memory
+  until its time is up, too many came after it, you clear, quit or log out.
+  Not remembered: anything over 10 MB, and copies that a password manager marks
+  as secret (`x-kde-passwordManagerHint`; not every one does). An entry keeps
+  one format, so formatted text comes back as plain text.
+- Clearing cannot reach copies other programs made, such as another clipboard
+  manager or a phone connected with GSConnect.
 - **Never stale.** The menu shows either the newest read or an error saying
   the read failed (in orange, with the reason), and never an older value. While a read
   is in progress it says "Reading clipboard…". If the app holding the
@@ -46,14 +67,15 @@ Remove: `gnome-extensions disable clipboard-peek@gunther-schulz.github.io`, then
 
 ```sh
 gjs -m tests/test-content.js     # pure logic: MIME classification, file lists, truncation
-tests/run-shell-test.sh          # the real extension inside a throwaway headless GNOME Shell
+tests/run-shell-test.sh          # the real extension inside a throwaway headless GNOME Shell (needs wl-clipboard)
 ```
 
 `run-shell-test.sh` starts a separate headless `gnome-shell` with its own
 D-Bus session, in-memory settings, and temporary data, config, cache and
 runtime directories, so it does not touch the running session. It puts text,
 an image, a file list, empty text and corrupt image data on the clipboard,
-opens the menu, and checks what the menu shows. It also checks that the menu never shows a stale value: a failed read,
+opens the menu, and checks what the menu shows, then clearing, the times, the
+screen lock and the earlier entries. It also checks that the menu never shows a stale value: a failed read,
 a read failing while the menu is open, an owner that never answers (timeout),
 and a slow superseded read racing a newer one. Screenshots of the menu land
 in the printed artifacts directory.

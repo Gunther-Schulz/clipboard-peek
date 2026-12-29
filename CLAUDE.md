@@ -4,8 +4,12 @@ GNOME Shell 51 extension: current clipboard behind a top-bar icon. Humans: READM
 
 ## Rules (operator decisions, 2026-12-08)
 
-- **No history.** Nothing read from the clipboard outlives the open menu.
-  Closing drops it; no cache, no disk.
+- **History only on request, only in memory** (operator, 2026-12-29; replaces
+  "no history" of 2026-12-08). Off by default; then nothing read outlives the
+  open menu. On: kept in `history.js`, never on disk, never in a log. Auto-clear
+  and "Clear everything now" always cover the history too.
+- **Both clipboards, always** (operator, 2026-12-29): every function covers
+  copied and selected text alike.
 - **Never stale.** The menu shows the newest read or an error saying the read
   failed. Never a previous value. A read builds its whole view off-screen
   and is shown only if no newer read started; any failure (transfer error,
@@ -29,4 +33,5 @@ session.
 ```sh
 gjs -m tests/test-content.js
 tests/run-shell-test.sh        # headless isolated shell; exit 0 = all checks pass
+# faster: TEST_PART=1, 2 and 3 at the same time
 ```

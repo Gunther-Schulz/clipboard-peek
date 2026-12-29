@@ -1,13 +1,18 @@
 // Clipboard Peek: what is in the clipboard right now, behind a top-bar icon.
 //
-// No history. The clipboard is read only while the menu is open (on open, and
-// again if it changes while open); closing the menu drops everything read.
+// By default nothing is remembered: the clipboard is read only while the menu is
+// open, and closing it drops everything read. With "Keep earlier entries" on, each
+// new content is read once and kept in memory (history.js), never on disk, until it
+// is too old, too many came after it, "Clear everything now", Quit or logout.
 //
 // Never stale: the menu shows either the result of the newest read or an
 // error saying the read failed -- never content from an earlier read. Each
 // read builds its whole view off-screen and puts it on screen in one step,
 // only if no newer read has started; any failure (read error, owner not
 // answering within READ_TIMEOUT_MS) replaces the view with the error.
+//
+// Two clipboards, always both: what was copied (Ctrl+V) and the text last
+// selected with the mouse (middle click). Shown, cleared and timed alike.
 
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
@@ -20,36 +25,65 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import * as Content from './content.js';
+import {History, MAX_ENTRY_BYTES} from './history.js';
 
 const CLIPBOARD = Meta.SelectionType.SELECTION_CLIPBOARD;
+const PRIMARY = Meta.SelectionType.SELECTION_PRIMARY;
+const AUTO_CLEAR_CHOICES = [0, 5, 15, 30, 60];      // minutes, 0 = off
+const HISTORY_CHOICES = [0, 5, 10, 20];             // earlier entries of each clipboard
+const CHECK_SECONDS = 20;
+// Marking text with the mouse changes the selection many times a second; it is
+// remembered once it has been left alone this long.
+const SETTLE_MS = 800;
 const THUMB_W = 380;
 const THUMB_H = 260;
 export const READ_TIMEOUT_MS = 3000;
 
-const PeekButton = GObject.registerClass(
-class PeekButton extends PanelMenu.Button {
-    _init() {
-        super._init(0.5, 'Clipboard Peek');
+// When each clipboard last changed: type -> {at, lost, entry}, wall-clock ms, so that
+// time asleep counts. Content only as a pointer to a history entry. At module level on purpose: the shell disables
+// extensions while the screen is locked, and the time must survive that.
+const changed = new Map();
+const histories = new Map([[CLIPBOARD, new History()], [PRIMARY, new History()]]);
+
+function forgetEverything() {
+    changed.clear();
+    histories.forEach(h => h.clear());
+}
+
+const now = () => GLib.get_real_time() / 1000;
+
+/** One of the two clipboards: its part of the menu and its reads. */
+class Section {
+    constructor(type, title, settings, limits = {}) {
+        this.type = type;
+        this.history = histories.get(type);
+        this._settings = settings;
+        this._settleId = 0;
+        this._copies = 0;
+        this._name = title;
+        this._limits = limits;
         this._selection = global.display.get_selection();
         this._serial = 0;
 
-        this.add_child(new St.Icon({
-            icon_name: 'edit-paste-symbolic',
-            style_class: 'system-status-icon',
-        }));
-
-        const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this.actor = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'clipboard-peek-section',
+            x_expand: true,
+        });
+        this._title = new St.Label({text: title, style_class: 'clipboard-peek-title'});
         this._box = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             style_class: 'clipboard-peek-box',
             x_expand: true,
         });
-        item.add_child(this._box);
+        this.actor.add_child(this._title);
+        this.actor.add_child(this._box);
 
         this._header = new St.Label({style_class: 'clipboard-peek-header'});
         this._image = new St.Widget({
@@ -65,23 +99,112 @@ class PeekButton extends PanelMenu.Button {
 
         for (const actor of [this._header, this._image, this._body, this._more])
             this._box.add_child(actor);
-        this.menu.addMenuItem(item);
+    }
 
-        this.menu.connect('open-state-changed', (_menu, open) => {
-            if (open)
-                this._refresh();
+    // Makes every read still in flight stale; the actors go with the menu.
+    destroy() {
+        this._serial++;
+        this._stopRemembering();
+    }
+
+    get _historySize() {
+        return this._settings.get_int('history-size');
+    }
+
+    // Also makes a read still in flight worthless.
+    _stopRemembering() {
+        this._copies++;
+        if (this._settleId)
+            GLib.source_remove(this._settleId);
+        this._settleId = 0;
+    }
+
+    // Read the new content once, for the history.
+    remember() {
+        this._stopRemembering();
+        this.history.noCurrent();
+        if (this._historySize === 0 || !this.filled)
+            return;
+        if (this.type === CLIPBOARD) {
+            this._readForHistory();
+            return;
+        }
+        this._settleId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SETTLE_MS, () => {
+            this._settleId = 0;
+            this._readForHistory();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    async _readForHistory() {
+        const copy = this._copies;
+        const mime = Content.historyMime(this._selection.get_mimetypes(this.type));
+        const at = changed.get(this.type)?.at ?? now();
+        if (!mime)
+            return;
+        try {
+            const bytes = await this._read(mime);
+            const size = bytes.get_size();
+            if (copy !== this._copies || size === 0 || size > MAX_ENTRY_BYTES)
+                return;
+            const label = Content.historyLabel(mime, size, mime.startsWith('image/') ? '' : decodeUtf8(bytes));
+            if (label)
+                this.history.add({mime, bytes, label, at}, this._historySize);
+        } catch (e) {
+            // Only the reason, never content; the entry is missing, nothing else is wrong.
+            console.warn(`Clipboard Peek: one entry was not remembered: ${e.message}`);
+        }
+    }
+
+    // Back into the clipboard it came from, as a new copy: its time starts again.
+    restore(entry) {
+        this._selection.set_owner(this.type, Meta.SelectionSourceMemory.new(entry.mime, entry.bytes));
+    }
+
+    get filled() {
+        return this._selection.get_mimetypes(this.type).length > 0;
+    }
+
+    showRemaining(ms) {
+        this._title.text = ms === null ? this._name : `${this._name} · ${Content.formatRemaining(ms)}`;
+    }
+
+    // Called on every change of this clipboard. The app that held it closing is
+    // not a change: mutter then puts its own copy in place (seen on 51: first
+    // the signal without an owner, right after it one with a memory source).
+    // The time goes on as if nothing had happened.
+    noteChange(owner) {
+        const old = changed.get(this.type);
+        if (!owner) {
+            if (old)
+                Object.assign(old, {lost: now(), entry: this.history.current});
+            this._stopRemembering();
+            this.history.noCurrent();
+        } else if (old?.lost && now() - old.lost < 1000 && owner instanceof Meta.SelectionSourceMemory) {
+            changed.set(this.type, {at: old.at});
+            // mutter keeps one format only; what we read from the app is better
+            if (old.entry)
+                this.history.backIn(old.entry);
             else
-                this._drop();
-        });
+                this.remember();
+        } else {
+            changed.set(this.type, {at: now()});
+            this.remember();
+        }
+    }
 
-        const ownerId = this._selection.connect('owner-changed', (_sel, type) => {
-            if (type === CLIPBOARD && this.menu.isOpen)
-                this._refresh();
-        });
-        this.connect('destroy', () => {
-            this._serial++;
-            this._selection.disconnect(ownerId);
-        });
+    // Two steps, because without an owner mutter brings its own saved copy
+    // back: a new owner makes it drop that copy, and it saves none of a type it
+    // does not know. Then nobody owns the clipboard.
+    clear() {
+        this._stopRemembering();
+        this.history.noCurrent();
+        if (!this.filled)
+            return;
+        const source = Meta.SelectionSourceMemory.new('application/x-cleared', new GLib.Bytes([0]));
+        this._selection.set_owner(this.type, source);
+        this._selection.unset_owner(this.type, source);
+        changed.delete(this.type);
     }
 
     // Not St.Clipboard.get_content(): on GNOME 51 its bytes callback crashes
@@ -91,7 +214,7 @@ class PeekButton extends PanelMenu.Button {
     _transfer(mime, cancellable) {
         const out = Gio.MemoryOutputStream.new_resizable();
         return new Promise((resolve, reject) => {
-            this._selection.transfer_async(CLIPBOARD, mime, -1, out, cancellable,
+            this._selection.transfer_async(this.type, mime, -1, out, cancellable,
                 (selection, res) => {
                     try {
                         selection.transfer_finish(res);
@@ -125,7 +248,7 @@ class PeekButton extends PanelMenu.Button {
 
     // Clear the view. Bumping the serial makes every read still in flight
     // stale, so nothing it returns can reach the screen.
-    _drop() {
+    drop() {
         this._serial++;
         this._show({header: ''});
     }
@@ -160,8 +283,8 @@ class PeekButton extends PanelMenu.Button {
         }
     }
 
-    async _refresh() {
-        this._drop();
+    async refresh() {
+        this.drop();
         const serial = this._serial;
         this._show({header: 'Reading clipboard…'});
         try {
@@ -180,9 +303,9 @@ class PeekButton extends PanelMenu.Button {
 
     // Reads everything and returns the view; touches nothing on screen.
     async _buildView() {
-        const kind = Content.classify(this._selection.get_mimetypes(CLIPBOARD));
+        const kind = Content.classify(this._selection.get_mimetypes(this.type));
         if (kind.empty)
-            return {header: 'Clipboard is empty'};
+            return {header: 'Empty'};
 
         const lines = [];
         let body = null, more = null, pixbuf = null;
@@ -207,7 +330,7 @@ class PeekButton extends PanelMenu.Button {
             if (text.length === 0) {
                 lines.push('Text · empty');
             } else {
-                const {shown, hidden, total} = Content.truncateText(text);
+                const {shown, hidden, total} = Content.truncateText(text, this._limits.chars, this._limits.lines);
                 lines.push(`Text · ${total} char${total === 1 ? '' : 's'}`);
                 body = shown;
                 if (hidden > 0)
@@ -218,6 +341,215 @@ class PeekButton extends PanelMenu.Button {
         if (lines.length === 0)
             lines.push(`Other · ${kind.otherMime}`);
         return {header: lines.join('\n'), body, more, pixbuf};
+    }
+}
+
+const PeekButton = GObject.registerClass(
+class PeekButton extends PanelMenu.Button {
+    _init(settings, uuid) {
+        super._init(0.5, 'Clipboard Peek');
+        this._settings = settings;
+        this._selection = global.display.get_selection();
+        this._timerId = 0;
+
+        this.add_child(new St.Icon({
+            icon_name: 'edit-paste-symbolic',
+            style_class: 'system-status-icon',
+        }));
+
+        this.copied = new Section(CLIPBOARD, 'Copied (Ctrl+V)', settings);
+        this.selected = new Section(PRIMARY, 'Selected text (middle click)', settings, {chars: 500, lines: 6});
+        this._sections = [this.copied, this.selected];
+        for (const section of this._sections) {
+            const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+            item.add_child(section.actor);
+            this.menu.addMenuItem(item);
+            section.earlierItem = new PopupMenu.PopupSubMenuMenuItem('');
+            this.menu.addMenuItem(section.earlierItem);
+            this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        }
+
+        this._clearItem = new PopupMenu.PopupMenuItem('Clear everything now');
+        // Not the 'activate' signal: that closes the menu, and the menu showing
+        // "Empty" twice is the answer to the click.
+        this._clearItem.activate = () => this.clear();
+        this.menu.addMenuItem(this._clearItem);
+
+        this._autoItem = this._addChoices('auto-clear-minutes', AUTO_CLEAR_CHOICES, Content.formatChoice);
+        this._historyItem = this._addChoices('history-size', HISTORY_CHOICES, Content.formatSize);
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
+        // Off until switched on again (Extensions app). Not from inside the
+        // click: this destroys the menu the click is still being handled in.
+        this._quitItem = new PopupMenu.PopupMenuItem('Quit');
+        this._quitItem.connect('activate', () => {
+            this.menu.close(BoxPointer.PopupAnimation.NONE);
+            GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                forgetEverything();
+                Main.extensionManager.disableExtension(uuid);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        this.menu.addMenuItem(this._quitItem);
+
+        this.menu.connect('open-state-changed', (_menu, open) => {
+            for (const section of this._sections) {
+                if (open)
+                    section.refresh();
+                else
+                    section.drop();
+            }
+            this._check();
+            if (open)
+                this._showEarlier();
+            else
+                this._emptyEarlierSoon();
+        });
+
+        const ownerId = this._selection.connect('owner-changed', (_sel, type, owner) => {
+            const section = this._sections.find(s => s.type === type);
+            if (!section)
+                return;
+            section.noteChange(owner);
+            if (this.menu.isOpen) {
+                section.refresh();
+                this._showTimes();
+            }
+        });
+        const settingsId = this._settings.connect('changed::auto-clear-minutes', () => this._setUp());
+        const sizeId = this._settings.connect('changed::history-size', () => this._setUpHistory());
+        this.connect('destroy', () => {
+            this._sections.forEach(s => s.destroy());
+            this._selection.disconnect(ownerId);
+            this._settings.disconnect(settingsId);
+            this._settings.disconnect(sizeId);
+            if (this._timerId)
+                GLib.source_remove(this._timerId);
+            this._timerId = 0;
+            if (this._emptyId)
+                GLib.source_remove(this._emptyId);
+            this._emptyId = 0;
+        });
+
+        // Something copied before we could see it: its time starts now.
+        for (const section of this._sections) {
+            if (!section.filled)
+                changed.delete(section.type);
+            else if (!changed.has(section.type))
+                changed.set(section.type, {at: now()});
+        }
+        this._setUp();
+        this._setUpHistory();
+    }
+
+    _setUpHistory() {
+        const size = this._settings.get_int('history-size');
+        this._showChoice(this._historyItem, 'Keep earlier entries', size, Content.formatSize);
+        for (const section of this._sections) {
+            section.history.trim(size);
+            section.remember();         // what is in the clipboard now is the first one
+        }
+        this._showEarlier();
+    }
+
+    _addChoices(key, values, format) {
+        const parent = new PopupMenu.PopupSubMenuMenuItem('');
+        parent.choices = new Map();
+        for (const value of values) {
+            const choice = new PopupMenu.PopupMenuItem(format(value));
+            choice.activate = () => {
+                this._settings.set_int(key, value);
+                parent.menu.close(true);
+            };
+            parent.choices.set(value, choice);
+            parent.menu.addMenuItem(choice);
+        }
+        this.menu.addMenuItem(parent);
+        return parent;
+    }
+
+    _showChoice(parent, title, value, format) {
+        parent.label.text = `${title}: ${format(value)}`;
+        for (const [v, item] of parent.choices)
+            item.setOrnament(v === value ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE);
+    }
+
+    clear() {
+        for (const section of this._sections) {
+            section.clear();
+            section.history.clear();
+        }
+        this._showEarlier();
+    }
+
+    // Not at once: a click on an entry closes the menu, and the entry must not be
+    // destroyed while its own click is still being handled.
+    _emptyEarlierSoon() {
+        this._emptyId ||= GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._emptyId = 0;
+            this._showEarlier();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // The lists are built when the menu opens and dropped when it closes.
+    _showEarlier() {
+        for (const section of this._sections) {
+            const {earlierItem, history} = section;
+            const entries = this.menu.isOpen ? history.earlier() : [];
+            earlierItem.menu.removeAll();
+            earlierItem.visible = entries.length > 0;
+            earlierItem.label.text = `Earlier (${entries.length})`;
+            for (const entry of entries) {
+                const item = new PopupMenu.PopupMenuItem(entry.label);
+                item.connect('activate', () => section.restore(entry));
+                earlierItem.menu.addMenuItem(item);
+            }
+        }
+    }
+
+    get _limitMs() {
+        return this._settings.get_int('auto-clear-minutes') * 60000;
+    }
+
+    // A short repeating check instead of one long timer: timers stand still
+    // while the computer sleeps, so a long one would clear much too late.
+    _setUp() {
+        const minutes = this._settings.get_int('auto-clear-minutes');
+        this._showChoice(this._autoItem, 'Clear by itself', minutes, Content.formatChoice);
+        if (this._timerId)
+            GLib.source_remove(this._timerId);
+        this._timerId = 0;
+        if (minutes > 0) {
+            this._timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, CHECK_SECONDS, () => {
+                this._check();
+                return GLib.SOURCE_CONTINUE;
+            });
+        }
+        this._check();
+    }
+
+    _remaining(section) {
+        const at = changed.get(section.type)?.at;
+        if (!this._limitMs || at === undefined || !section.filled)
+            return null;
+        // never longer than the limit, also when the clock was set back
+        return Math.min(this._limitMs, at + this._limitMs - now());
+    }
+
+    _check() {
+        for (const section of this._sections) {
+            const ms = this._remaining(section);
+            if (ms !== null && ms <= 0)
+                section.clear();
+            if (this._limitMs)
+                section.history.expire(now(), this._limitMs);
+        }
+        this._showTimes();
+    }
+
+    _showTimes() {
+        this._sections.forEach(s => s.showRemaining(this._remaining(s)));
     }
 });
 
@@ -255,12 +587,18 @@ function decodeThumbnail(bytes, mime) {
 
 export default class ClipboardPeekExtension extends Extension {
     enable() {
-        this._button = new PeekButton();
+        this._button = new PeekButton(this.getSettings(), this.uuid);
         Main.panel.addToStatusArea(this.uuid, this._button);
     }
 
     disable() {
+        // An open or still closing menu must not be laid out after it is gone.
+        this._button?.menu.close(BoxPointer.PopupAnimation.NONE);
         this._button?.destroy();
         this._button = null;
+        // While the screen is locked the shell disables us too: only then is
+        // anything kept, so that it is still there after unlocking.
+        if (!Main.sessionMode.isLocked)
+            forgetEverything();
     }
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.clipboard-peek" path="/org/gnome/shell/extensions/clipboard-peek/">
+    <key name="auto-clear-minutes" type="i">
+      <range min="0" max="1440"/>
+      <default>0</default>
+      <summary>Minutes after the last change until the clipboard and the selected text are cleared; 0 = never</summary>
+    </key>
+    <key name="history-size" type="i">
+      <range min="0" max="50"/>
+      <default>0</default>
+      <summary>How many earlier entries of each clipboard are kept in memory; 0 = none</summary>
+    </key>
+  </schema>
+</schemalist>

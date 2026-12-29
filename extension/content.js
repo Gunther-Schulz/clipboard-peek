@@ -104,3 +104,39 @@ export function fitSize(w, h, maxW, maxH) {
     const s = Math.min(1, maxW / w, maxH / h);
     return [Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))];
 }
+
+/** "clears in 24 min": rounded up, so it never promises less time than there is. */
+export function formatRemaining(ms) {
+    return ms <= 60000 ? 'clears in under 1 min' : `clears in ${Math.ceil(ms / 60000)} min`;
+}
+
+export function formatChoice(minutes) {
+    return minutes === 0 ? 'Off' : `after ${minutes} min`;
+}
+
+export function formatSize(entries) {
+    return entries === 0 ? 'Off' : `last ${entries}`;
+}
+
+/** What a history entry would be read as, or null when it is not to be remembered. */
+export function historyMime(mimeTypes) {
+    const types = mimeTypes ?? [];
+    // Password managers mark their copies with this type (KDE's convention).
+    if (types.includes('x-kde-passwordManagerHint'))
+        return null;
+    const kind = classify(types);
+    return kind.fileMime ?? kind.textMime ?? kind.imageMime;
+}
+
+/** One line for the menu. */
+export function historyLabel(mime, size, text) {
+    if (mime.startsWith('image/'))
+        return `Image · ${mime.slice(6)} · ${formatBytes(size)}`;
+    if (FILE_TARGETS.includes(mime)) {
+        const {files} = parseFileList(text);
+        const name = (files[0] ?? '').split('/').pop();
+        return files.length === 1 ? `File · ${name}` : `${files.length} files · ${name} …`;
+    }
+    const line = Array.from(text.trim().replace(/\s+/g, ' '));
+    return line.length > 45 ? `${line.slice(0, 44).join('')}…` : line.join('');
+}

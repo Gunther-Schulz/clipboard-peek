@@ -9,7 +9,7 @@
     <key name="history-size" type="i">
       <range min="0" max="50"/>
       <default>0</default>
-      <summary>How many earlier entries of each clipboard are kept in memory; 0 = none</summary>
+      <summary>How many earlier copied entries are kept in memory; 0 = none</summary>
     </key>
   </schema>
 </schemalist>

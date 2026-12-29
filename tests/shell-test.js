@@ -382,9 +382,9 @@ export async function run() {
         if (part === '2')
             return;
 
-        // 21. history, both clipboards
+        // 21. history: copied content only, never selected text (operator requirement)
         settings.set_int('auto-clear-minutes', 30);
-        const list = sec => sec.earlierItem.menu._getMenuItems().map(i => i.label.text);
+        const list = () => current()._earlierItem.menu._getMenuItems().map(i => i.label.text);
         const copy = async (c, p) => {
             clip.set_text(CLIPBOARD, c);
             clip.set_text(PRIMARY, p);
@@ -392,7 +392,7 @@ export async function run() {
         };
         await copy('unseen', 'unseen');
         current().menu.open();
-        check('history off: nothing kept', [list(current().copied), current().copied.earlierItem.visible], [[], false]);
+        check('history off: nothing kept', [list(), current()._earlierItem.visible], [[], false]);
         await closeMenu(current());
         settings.set_int('history-size', 5);
         await sleep(1100);
@@ -402,25 +402,22 @@ export async function run() {
         await sleep(300);
         current().menu.open();
         await sleep(400);
-        current().copied.earlierItem.menu.open(false);
+        current()._earlierItem.menu.open(false);
         await sleep(300);
         await shoot('history');
-        check('history: copied', list(current().copied), ['two', 'one', 'unseen']);
-        check('history: selected', list(current().selected), ['sel one', 'unseen']);
+        check('history: copied', list(), ['two', 'one', 'unseen']);
+        check('history: no selected text', JSON.stringify(list()).includes('sel'), false);
 
-        // 22. a click brings an entry back into its own clipboard
-        current().copied.earlierItem.menu._getMenuItems()[1].activate(null);
-        await closeMenu(current());
-        current().menu.open();
-        current().selected.earlierItem.menu._getMenuItems()[0].activate(null);
+        // 22. a click brings an entry back; the selected text stays as it is
+        current()._earlierItem.menu._getMenuItems()[1].activate(null);
         await closeMenu(current());
         await sleep(900);
         current().menu.open();
         await sleep(500);
-        check('restore: both back', [view(current(), current().copied).body, view(current(), current().selected).body], ['one', 'sel one']);
-        check('restore: not doubled, image kept', list(current().copied).map(s => s.slice(0, 11)), ['Image · png', 'two', 'unseen']);
+        check('restore: back, selection untouched', [view(current(), current().copied).body, view(current(), current().selected).body], ['one', 'sel two']);
+        check('restore: not doubled, image kept', list().map(s => s.slice(0, 11)), ['Image · png', 'two', 'unseen']);
         await closeMenu(current());
-        check('closed: no labels left in the menu', list(current().copied), []);
+        check('closed: no labels left in the menu', list(), []);
 
         // 23. auto-clear takes the history too, each entry by its own age
         later(20);
@@ -428,12 +425,12 @@ export async function run() {
         later(31);
         current()._check();
         current().menu.open();
-        check('31 min: old entries gone, late one still in place', [list(current().copied), list(current().selected), types(CLIPBOARD) > 0], [[], [], true]);
+        check('31 min: old entries gone, late one still in place', [list(), types(CLIPBOARD) > 0], [[], true]);
         await closeMenu(current());
         later(51);
         current()._check();
         current().menu.open();
-        check('51 min: nothing left', [list(current().copied), list(current().selected), types(CLIPBOARD), types(PRIMARY)], [[], [], 0, 0]);
+        check('51 min: nothing left', [list(), types(CLIPBOARD), types(PRIMARY)], [[], 0, 0]);
         await closeMenu(current());
         later(0);
 
@@ -444,8 +441,33 @@ export async function run() {
         current().clear();
         await sleep(1200);
         current().menu.open();
-        check('clear now: history empty', [list(current().copied), list(current().selected)], [[], []]);
+        check('clear now: history empty', list(), []);
         await closeMenu(current());
+
+        // 24b. another program (Clear History) empties it all over D-Bus
+        const bus = method => new Promise((resolve, reject) => {
+            const p = Gio.Subprocess.new(['gdbus', 'call', '--session', '--timeout', '5',
+                '--dest', 'io.github.gunther_schulz.ClipboardPeek',
+                '--object-path', '/io/github/gunther_schulz/ClipboardPeek',
+                '--method', `io.github.gunther_schulz.ClipboardPeek.${method}`],
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE);
+            p.communicate_utf8_async(null, null, (o, res) => {
+                try {
+                    resolve(o.communicate_utf8_finish(res)[1].trim());
+                } catch (e) {
+                    reject(e);
+                }
+            });
+        });
+        await copy('eight', 'sel eight');
+        await copy('nine', 'sel nine');
+        check('bus: count, selected text not in it', await bus('Count'), '(uint32 2,)');
+        check('bus: clear answers', await bus('Clear'), '()');
+        check('bus: nothing left', [await bus('Count'), types(CLIPBOARD), types(PRIMARY)], ['(uint32 0,)', 0, 0]);
+        await copy('ten', 'sel ten');
+        clip.set_text(PRIMARY, 'only marked');
+        await sleep(1100);
+        check('bus: marking text adds nothing', await bus('Count'), '(uint32 1,)');
 
         // 25. the app an entry came from quits: still the current one, not listed twice
         const app3 = holder('FROM APP 3');
@@ -455,7 +477,7 @@ export async function run() {
         await sleep(700);
         current().menu.open();
         check('history, app gone: in the clipboard, not in the list',
-            [types(CLIPBOARD) > 0, current().copied.history.current?.label, list(current().copied)], [true, 'FROM APP 3', []]);
+            [types(CLIPBOARD) > 0, current().copied.history.current?.label, list()], [true, 'FROM APP 3', ['ten']]);
         await closeMenu(current());
 
         // 26. a password manager's copy is never remembered
@@ -475,10 +497,11 @@ export async function run() {
         await sleep(400);
         Main.panel.statusArea[UUID].menu.open();
         await sleep(400);
-        check('quit: nothing remembered afterwards', list(Main.panel.statusArea[UUID].copied).includes('six'), false);
+        check('quit: nothing remembered afterwards', list().includes('six'), false);
         Main.extensionManager.disableExtension(UUID);
         await sleep(400);
         check('quit: switched off', Main.extensionManager.lookup(UUID).state === ExtensionState.ACTIVE, false);
+        check('off: no longer on the bus', (await bus('Count')).startsWith('Error'), true);
         check('quit: button removed', Main.panel.statusArea[UUID] ?? null, null);
     } catch (e) {
         results.errors.push(`${e}\n${e.stack}`);

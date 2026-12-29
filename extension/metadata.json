@@ -1,9 +1,9 @@
 {
     "uuid": "clipboard-peek@gunther-schulz.github.io",
     "name": "Clipboard Peek",
-    "description": "Shows what is in the clipboard right now, and the text last selected with the mouse, behind a top-bar icon. Clears both on a click or by itself after a time. If switched on, keeps the last entries in memory to bring one back; nothing is ever written to disk.",
+    "description": "Shows what is in the clipboard right now, and the text last selected with the mouse, behind a top-bar icon. Clears both on a click or by itself after a time. If switched on, keeps the last copied entries in memory to bring one back; nothing is ever written to disk.",
     "shell-version": ["51"],
     "settings-schema": "org.gnome.shell.extensions.clipboard-peek",
     "url": "https://github.com/Gunther-Schulz/clipboard-peek",
-    "version-name": "0.2.0"
+    "version-name": "0.3.0"
 }

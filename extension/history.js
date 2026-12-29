@@ -1,4 +1,4 @@
-// Earlier entries of one clipboard, in memory only. No Shell imports, so it
+// Earlier copied entries, in memory only. No Shell imports, so it
 // runs under plain gjs (tests/test-content.js). Never written to disk.
 
 export const MAX_ENTRY_BYTES = 10 * 1024 * 1024;
@@ -20,6 +20,11 @@ export class History {
     /** The clipboard changed to something that is not remembered, or was emptied. */
     noCurrent() {
         this._current = null;
+    }
+
+    /** How many are remembered, the one in the clipboard included. */
+    get size() {
+        return this._entries.length;
     }
 
     get current() {

@@ -2,7 +2,7 @@
 //
 // By default nothing is remembered: the clipboard is read only while the menu is
 // open, and closing it drops everything read. With "Keep earlier entries" on, each
-// new content is read once and kept in memory (history.js), never on disk, until it
+// newly copied content (never selected text) is read once and kept in memory (history.js), never on disk, until it
 // is too old, too many came after it, "Clear everything now", Quit or logout.
 //
 // Never stale: the menu shows either the result of the newest read or an
@@ -12,7 +12,11 @@
 // answering within READ_TIMEOUT_MS) replaces the view with the error.
 //
 // Two clipboards, always both: what was copied (Ctrl+V) and the text last
-// selected with the mouse (middle click). Shown, cleared and timed alike.
+// selected with the mouse (middle click). Shown, cleared and timed alike; only
+// the history is for the copied one alone.
+//
+// Other programs can empty it all over D-Bus (Clear), and ask how many entries are
+// remembered (Count); content is never handed out.
 
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
@@ -36,35 +40,38 @@ import {History, MAX_ENTRY_BYTES} from './history.js';
 const CLIPBOARD = Meta.SelectionType.SELECTION_CLIPBOARD;
 const PRIMARY = Meta.SelectionType.SELECTION_PRIMARY;
 const AUTO_CLEAR_CHOICES = [0, 5, 15, 30, 60];      // minutes, 0 = off
-const HISTORY_CHOICES = [0, 5, 10, 20];             // earlier entries of each clipboard
+const HISTORY_CHOICES = [0, 5, 10, 20];             // earlier copied entries
 const CHECK_SECONDS = 20;
-// Marking text with the mouse changes the selection many times a second; it is
-// remembered once it has been left alone this long.
-const SETTLE_MS = 800;
+const BUS_NAME = 'io.github.gunther_schulz.ClipboardPeek';
+const BUS_PATH = '/io/github/gunther_schulz/ClipboardPeek';
+const BUS_INTERFACE = `<node><interface name="${BUS_NAME}">
+  <method name="Clear"/>
+  <method name="Count"><arg type="u" direction="out" name="entries"/></method>
+</interface></node>`;
 const THUMB_W = 380;
 const THUMB_H = 260;
 export const READ_TIMEOUT_MS = 3000;
 
 // When each clipboard last changed: type -> {at, lost, entry}, wall-clock ms, so that
-// time asleep counts. Content only as a pointer to a history entry. At module level on purpose: the shell disables
-// extensions while the screen is locked, and the time must survive that.
+// time asleep counts. Content only as a pointer to a history entry. At module level
+// on purpose: the shell disables extensions while the screen is locked, and the time
+// must survive that.
 const changed = new Map();
-const histories = new Map([[CLIPBOARD, new History()], [PRIMARY, new History()]]);
+const copiedHistory = new History();
 
 function forgetEverything() {
     changed.clear();
-    histories.forEach(h => h.clear());
+    copiedHistory.clear();
 }
 
 const now = () => GLib.get_real_time() / 1000;
 
 /** One of the two clipboards: its part of the menu and its reads. */
 class Section {
-    constructor(type, title, settings, limits = {}) {
+    constructor(type, title, settings, {history = null, ...limits} = {}) {
         this.type = type;
-        this.history = histories.get(type);
+        this.history = history;     // null: this clipboard is never remembered
         this._settings = settings;
-        this._settleId = 0;
         this._copies = 0;
         this._name = title;
         this._limits = limits;
@@ -104,36 +111,24 @@ class Section {
     // Makes every read still in flight stale; the actors go with the menu.
     destroy() {
         this._serial++;
-        this._stopRemembering();
+        this._copies++;
     }
 
     get _historySize() {
         return this._settings.get_int('history-size');
     }
 
-    // Also makes a read still in flight worthless.
+    // Makes a read for the history that is still in flight worthless.
     _stopRemembering() {
         this._copies++;
-        if (this._settleId)
-            GLib.source_remove(this._settleId);
-        this._settleId = 0;
+        this.history?.noCurrent();
     }
 
     // Read the new content once, for the history.
     remember() {
         this._stopRemembering();
-        this.history.noCurrent();
-        if (this._historySize === 0 || !this.filled)
-            return;
-        if (this.type === CLIPBOARD) {
+        if (this.history && this._historySize > 0 && this.filled)
             this._readForHistory();
-            return;
-        }
-        this._settleId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SETTLE_MS, () => {
-            this._settleId = 0;
-            this._readForHistory();
-            return GLib.SOURCE_REMOVE;
-        });
     }
 
     async _readForHistory() {
@@ -156,7 +151,7 @@ class Section {
         }
     }
 
-    // Back into the clipboard it came from, as a new copy: its time starts again.
+    // Back into the clipboard, as a new copy: its time starts again.
     restore(entry) {
         this._selection.set_owner(this.type, Meta.SelectionSourceMemory.new(entry.mime, entry.bytes));
     }
@@ -177,9 +172,8 @@ class Section {
         const old = changed.get(this.type);
         if (!owner) {
             if (old)
-                Object.assign(old, {lost: now(), entry: this.history.current});
+                Object.assign(old, {lost: now(), entry: this.history?.current});
             this._stopRemembering();
-            this.history.noCurrent();
         } else if (old?.lost && now() - old.lost < 1000 && owner instanceof Meta.SelectionSourceMemory) {
             changed.set(this.type, {at: old.at});
             // mutter keeps one format only; what we read from the app is better
@@ -198,7 +192,6 @@ class Section {
     // does not know. Then nobody owns the clipboard.
     clear() {
         this._stopRemembering();
-        this.history.noCurrent();
         if (!this.filled)
             return;
         const source = Meta.SelectionSourceMemory.new('application/x-cleared', new GLib.Bytes([0]));
@@ -357,15 +350,17 @@ class PeekButton extends PanelMenu.Button {
             style_class: 'system-status-icon',
         }));
 
-        this.copied = new Section(CLIPBOARD, 'Copied (Ctrl+V)', settings);
+        this.copied = new Section(CLIPBOARD, 'Copied (Ctrl+V)', settings, {history: copiedHistory});
         this.selected = new Section(PRIMARY, 'Selected text (middle click)', settings, {chars: 500, lines: 6});
         this._sections = [this.copied, this.selected];
         for (const section of this._sections) {
             const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
             item.add_child(section.actor);
             this.menu.addMenuItem(item);
-            section.earlierItem = new PopupMenu.PopupSubMenuMenuItem('');
-            this.menu.addMenuItem(section.earlierItem);
+            if (section.history) {
+                this._earlierItem = new PopupMenu.PopupSubMenuMenuItem('');
+                this.menu.addMenuItem(this._earlierItem);
+            }
             this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         }
 
@@ -445,10 +440,8 @@ class PeekButton extends PanelMenu.Button {
     _setUpHistory() {
         const size = this._settings.get_int('history-size');
         this._showChoice(this._historyItem, 'Keep earlier entries', size, Content.formatSize);
-        for (const section of this._sections) {
-            section.history.trim(size);
-            section.remember();         // what is in the clipboard now is the first one
-        }
+        copiedHistory.trim(size);
+        this.copied.remember();         // what is in the clipboard now is the first one
         this._showEarlier();
     }
 
@@ -475,10 +468,8 @@ class PeekButton extends PanelMenu.Button {
     }
 
     clear() {
-        for (const section of this._sections) {
-            section.clear();
-            section.history.clear();
-        }
+        this._sections.forEach(s => s.clear());
+        copiedHistory.clear();
         this._showEarlier();
     }
 
@@ -492,19 +483,16 @@ class PeekButton extends PanelMenu.Button {
         });
     }
 
-    // The lists are built when the menu opens and dropped when it closes.
+    // The list is built when the menu opens and dropped when it closes.
     _showEarlier() {
-        for (const section of this._sections) {
-            const {earlierItem, history} = section;
-            const entries = this.menu.isOpen ? history.earlier() : [];
-            earlierItem.menu.removeAll();
-            earlierItem.visible = entries.length > 0;
-            earlierItem.label.text = `Earlier (${entries.length})`;
-            for (const entry of entries) {
-                const item = new PopupMenu.PopupMenuItem(entry.label);
-                item.connect('activate', () => section.restore(entry));
-                earlierItem.menu.addMenuItem(item);
-            }
+        const entries = this.menu.isOpen ? copiedHistory.earlier() : [];
+        this._earlierItem.menu.removeAll();
+        this._earlierItem.visible = entries.length > 0;
+        this._earlierItem.label.text = `Earlier (${entries.length})`;
+        for (const entry of entries) {
+            const item = new PopupMenu.PopupMenuItem(entry.label);
+            item.connect('activate', () => this.copied.restore(entry));
+            this._earlierItem.menu.addMenuItem(item);
         }
     }
 
@@ -542,9 +530,9 @@ class PeekButton extends PanelMenu.Button {
             const ms = this._remaining(section);
             if (ms !== null && ms <= 0)
                 section.clear();
-            if (this._limitMs)
-                section.history.expire(now(), this._limitMs);
         }
+        if (this._limitMs)
+            copiedHistory.expire(now(), this._limitMs);
         this._showTimes();
     }
 
@@ -589,9 +577,21 @@ export default class ClipboardPeekExtension extends Extension {
     enable() {
         this._button = new PeekButton(this.getSettings(), this.uuid);
         Main.panel.addToStatusArea(this.uuid, this._button);
+        const button = this._button;
+        this._bus = Gio.DBusExportedObject.wrapJSObject(BUS_INTERFACE, {
+            Clear: () => button.clear(),
+            Count: () => copiedHistory.size,
+        });
+        this._bus.export(Gio.DBus.session, BUS_PATH);
+        this._busNameId = Gio.DBus.session.own_name(BUS_NAME, Gio.BusNameOwnerFlags.NONE, null, null);
     }
 
     disable() {
+        if (this._busNameId)
+            Gio.DBus.session.unown_name(this._busNameId);
+        this._busNameId = 0;
+        this._bus?.unexport();
+        this._bus = null;
         // An open or still closing menu must not be laid out after it is gone.
         this._button?.menu.close(BoxPointer.PopupAnimation.NONE);
         this._button?.destroy();

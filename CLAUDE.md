@@ -8,8 +8,12 @@ GNOME Shell 51 extension: current clipboard behind a top-bar icon. Humans: READM
   "no history" of 2026-12-08). Off by default; then nothing read outlives the
   open menu. On: kept in `history.js`, never on disk, never in a log. Auto-clear
   and "Clear everything now" always cover the history too.
-- **Both clipboards, always** (operator, 2026-12-29): every function covers
-  copied and selected text alike.
+- **Both clipboards, always** (operator, 2026-12-29): showing, clearing and
+  auto-clear cover copied and selected text alike. **The history does not**
+  (operator, 2026-12-29): it keeps copied content only, never selected text.
+- **D-Bus `Clear` and `Count`** are used by the operator's Clear History app
+  (its Clipboard row): name, path and methods stay as they are, or both change.
+  Nothing on the bus ever hands out content.
 - **Never stale.** The menu shows the newest read or an error saying the read
   failed. Never a previous value. A read builds its whole view off-screen
   and is shown only if no newer read started; any failure (transfer error,

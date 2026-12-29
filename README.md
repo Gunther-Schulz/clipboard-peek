@@ -17,8 +17,9 @@ In the same menu:
 - **Clear by itself**: off, or 5, 15, 30 or 60 minutes after the last change,
   counted for each clipboard and each earlier entry on its own. Time asleep or
   with the screen locked counts; what is overdue goes right after unlocking.
-- **Keep earlier entries**: off, or the last 5, 10 or 20 of each clipboard. A
-  click on one puts it back into the clipboard it came from.
+- **Keep earlier entries**: off, or the last 5, 10 or 20 things you copied. A
+  click on one puts it back into the clipboard. Text you only selected is never
+  remembered.
 - **Quit** switches the extension off. Switch it on again in the Extensions app.
 
 Both settings are off until you choose.
@@ -28,7 +29,7 @@ Both settings are off until you choose.
 - **Nothing is ever written to disk** except your two settings.
 - With earlier entries off, the clipboard is read **only while the menu is
   open**, and closing the menu drops everything that was read.
-- With earlier entries on, each new content is read once and held in memory
+- With earlier entries on, everything you copy is read once and held in memory
   until its time is up, too many came after it, you clear, quit or log out.
   Not remembered: anything over 10 MB, and copies that a password manager marks
   as secret (`x-kde-passwordManagerHint`; not every one does). An entry keeps
@@ -39,6 +40,19 @@ Both settings are off until you choose.
   the read failed (in orange, with the reason), and never an older value. While a read
   is in progress it says "Reading clipboard…". If the app holding the
   clipboard does not answer within 3 seconds, it says so.
+
+## For other programs
+
+While the extension runs, the session bus name
+`io.github.gunther_schulz.ClipboardPeek` offers `Clear` (the same as "Clear
+everything now") and `Count` (how many entries are remembered). Content is never
+handed out.
+
+```sh
+gdbus call --session --dest io.github.gunther_schulz.ClipboardPeek \
+  --object-path /io/github/gunther_schulz/ClipboardPeek \
+  --method io.github.gunther_schulz.ClipboardPeek.Clear
+```
 
 ## Requirements
 
